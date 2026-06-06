@@ -1,0 +1,591 @@
+import os
+import sys
+import subprocess
+
+APP_DIR = r"C:\tradingBot"
+
+def deploy():
+    print("=" * 75)
+    print("     HYPERLIQUID SYSTEMS ADVANCED ALPHA SUITE ASSEMBLY INITIALIZER      ")
+    print("=" * 75)
+    
+    if not os.path.exists(APP_DIR):
+        os.makedirs(APP_DIR)
+        print(f"[*] Constructing structural target home path: {APP_DIR}")
+        
+    os.chdir(APP_DIR)
+
+    # -------------------------------------------------------------------------
+    # 1. LOCAL CONFIGURATION MATRIX (config.yaml)
+    # -------------------------------------------------------------------------
+    print("[*] Writing config.yaml...")
+    with open("config.yaml", "w", encoding="utf-8") as f:
+        f.write('''mode: live
+api:
+  hl_account_address: '0x791f5Fbd7ad3973E0b238f96D1330ef4b8ad6cFF'
+  hl_secret_key: '2347dc9a3cf63267102067b41a948893f390f918be1bf14889c24c7d8ad08c7f'
+  openai_api_key: ''
+trading:
+  coins:
+    - BTC
+    - ETH
+    - SOL
+    - HYPE
+  leverage: 40.0
+  account_fraction_per_trade: 0.2
+  min_trade_notional_usd: 20.0
+  max_trade_notional_usd: 200.0
+  position_sizing_mode: fixed_margin
+  confidence_threshold: 0.7
+  cooldown_seconds: 900
+  poll_seconds: 15
+  auto_live_trading: true
+  candle_interval: 5m
+  candle_lookback: 80
+  stop_loss_pct: 0.015
+  take_profit_pct: 0.04
+  trailing_stop_pct: 0.018
+  breakeven_trigger_pct: 0.02
+  ai_exit_review_pct: 0.025
+  partial_take_profit_fraction: 0.50
+  compact_logs: true
+  equity_source: auto_spot
+  manual_equity_override_usd: 0.0
+  balance_debug: true
+  allow_spot_equity_fallback: true
+''')
+
+    # -------------------------------------------------------------------------
+    # 2. CREDENTIALS SECURITY LAYER (address_utils.py)
+    # -------------------------------------------------------------------------
+    print("[*] Writing address_utils.py...")
+    with open("address_utils.py", "w", encoding="utf-8") as f:
+        f.write('''import re
+
+ADDRESS_RE = re.compile(r"0x[a-fA-F0-9]{40}")
+PRIVATE_KEY_RE = re.compile(r"^(0x)?[a-fA-F0-9]{64}$")
+
+def extract_first_address(value: str) -> str:
+    value = (value or "").strip()
+    match = ADDRESS_RE.search(value)
+    if not match: return value
+    return match.group(0)
+
+def validate_address(value: str) -> str:
+    address = extract_first_address(value)
+    if not ADDRESS_RE.fullmatch(address):
+        raise ValueError("Invalid Hyperliquid wallet address format.")
+    return address
+
+def normalize_private_key(value: str) -> str:
+    key = (value or "").strip()
+    if key and not key.startswith("0x"):
+        key = "0x" + key
+    return key
+
+def validate_private_key(value: str) -> str:
+    key = normalize_private_key(value)
+    if not PRIVATE_KEY_RE.fullmatch(key):
+        raise ValueError("Invalid API wallet private key format. Expected 64 hex characters.")
+    return key
+''')
+
+    # -------------------------------------------------------------------------
+    # 3. TECHNICAL QUANT INDICATORS ALPHA ENGINE (indicators.py)
+    # -------------------------------------------------------------------------
+    print("[*] Writing indicators.py...")
+    with open("indicators.py", "w", encoding="utf-8") as f:
+        f.write('''def sma(values, period):
+    if not values: return 0.0
+    if len(values) < period: return sum(values) / len(values)
+    return sum(values[-period:]) / period
+
+def ema(values, period):
+    if not values: return 0.0
+    k = 2 / (period + 1)
+    e = values[0]
+    for v in values[1:]: e = (v * k) + (e * (1 - k))
+    return e
+
+def rsi(values, period=14):
+    if len(values) < period + 1: return 50.0
+    gains, losses = [], []
+    recent = values[-(period + 1):]
+    for i in range(1, len(recent)):
+        delta = recent[i] - recent[i - 1]
+        gains.append(max(delta, 0.0))
+        losses.append(abs(min(delta, 0.0)))
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+    if avg_loss == 0: return 100.0
+    rs = avg_gain / avg_loss
+    return 100 - (100 / (1 + rs))
+
+def volatility(values, period=20):
+    if len(values) < 2: return 0.0
+    vals = values[-period:] if len(values) >= period else values
+    returns = []
+    for i in range(1, len(vals)):
+        if vals[i - 1] != 0: returns.append((vals[i] - vals[i - 1]) / vals[i - 1])
+    if not returns: return 0.0
+    mean = sum(returns) / len(returns)
+    var = sum((x - mean) ** 2 for x in returns) / len(returns)
+    return var ** 0.5
+
+def build_features(candles):
+    closes = [float(c["c"]) for c in candles if "c" in c]
+    volumes = [float(c.get("v", 0) or 0) for c in candles]
+    price = closes[-1] if closes else 0.0
+    prev_price = closes[-2] if len(closes) >= 2 else price
+    price_change_pct = ((price - prev_price) / prev_price * 100) if prev_price else 0.0
+    
+    ema20 = ema(closes, 20)
+    ema50 = ema(closes, 50)
+    trend = "BULL" if ema20 > ema50 else "BEAR" if ema20 < ema50 else "NEUTRAL"
+    rsi14 = rsi(closes, 14)
+    vol_now = volumes[-1] if volumes else 0.0
+    vol_avg20 = sma(volumes, 20)
+    vol_ratio = (vol_now / vol_avg20) if vol_avg20 else 0.0
+    volat = volatility(closes, 20)
+    
+    return {"price": price, "price_change_pct": price_change_pct, "trend": trend, "rsi": rsi14, "volume_ratio": vol_ratio, "volatility": volat}
+''')
+
+    # -------------------------------------------------------------------------
+    # 4. MARKET REGIME STRATEGY (strategy.py)
+    # -------------------------------------------------------------------------
+    print("[*] Writing strategy.py...")
+    with open("strategy.py", "w", encoding="utf-8") as f:
+        f.write('''def signal_from_features(coin: str, f: dict) -> dict:
+    rsi = f["rsi"]
+    trend = f["trend"]
+    vol_ratio = f["volume_ratio"]
+    volatility = f["volatility"]
+    
+    side, confidence, regime, reason = "NONE", 0.0, "NO", "No edge"
+    
+    if trend == "BULL" and 45 <= rsi <= 72 and vol_ratio >= 0.8:
+        side = "LONG"
+        confidence = 0.70 + min(0.15, (vol_ratio - 0.8) * 0.05)
+        regime, reason = "TRND", "Bull continuation"
+    elif trend == "BEAR" and 28 <= rsi <= 65 and vol_ratio >= 0.8:
+        side = "SHORT"
+        confidence = 0.70 + min(0.15, (vol_ratio - 0.8) * 0.05)
+        regime, reason = "TRND", "Bear continuation"
+    elif rsi <= 30 and volatility < 0.02:
+        side = "LONG"
+        confidence = 0.72
+        regime, reason = "RNG", "Oversold reversal"
+    elif rsi >= 70 and volatility < 0.02:
+        side = "SHORT"
+        confidence = 0.72
+        regime, reason = "RNG", "Overbought reversal"
+        
+    return {"side": side, "confidence": confidence, "regime": regime, "reason": reason}
+''')
+
+    # -------------------------------------------------------------------------
+    # 5. RISK ALLOCATION & CAPITAL GUARD MANAGER (risk_manager.py)
+    # -------------------------------------------------------------------------
+    print("[*] Writing risk_manager.py...")
+    with open("risk_manager.py", "w", encoding="utf-8") as f:
+        f.write('''from dataclasses import dataclass
+
+@dataclass
+class TradeSizeResult:
+    equity: float; margin: float; leverage: float
+    target_margin: float; target_notional: float; notional: float
+    raw_size: float; final_size: float; price: float
+    size_decimals: int; min_size: float; sizing_mode: str
+
+def calculate_order_size(coin: str, equity: float, price: float, leverage: float, account_fraction: float, size_decimals: int, min_size: float, min_notional_usd: float = 20.0, max_notional_usd: float = 200.0, confidence: float = 0.70, sizing_mode: str = "fixed_margin") -> TradeSizeResult | None:
+    if sizing_mode == "fixed_margin":
+        target_margin = equity * account_fraction
+        target_notional = target_margin * leverage
+    else:
+        target_notional = min_notional_usd
+        target_margin = target_notional / leverage
+        
+    if target_notional > max_notional_usd: target_notional = max_notional_usd
+    if target_margin > equity:
+        print(f"EVENT | BLOCK | {coin} | need margin ${target_margin:.2f}, equity=${equity:.2f}", flush=True)
+        return None
+        
+    raw_size = target_notional / price
+    final_size = round(raw_size, int(size_decimals))
+    if final_size <= 0:
+        print(f"EVENT | BLOCK | {coin} | zero size after rounding", flush=True)
+        return None
+    if final_size < min_size:
+        print(f"EVENT | BLOCK | {coin} | size {final_size} < min {min_size}", flush=True)
+        return None
+        
+    actual_notional = final_size * price
+    actual_margin = actual_notional / leverage
+    
+    if actual_notional < 20.0:
+        print(f"EVENT | BLOCK | {coin} | Sized value ${actual_notional:.2f} under $20 hard limit", flush=True)
+        return None
+        
+    print(f"SIZE | {coin} | Mode {sizing_mode} | MarginTarget ${target_margin:.2f} | MarginActual ${actual_margin:.2f} | PositionActual ${actual_notional:.2f} | Lev {leverage:g}x | Sz {final_size}", flush=True)
+    return TradeSizeResult(equity=equity, margin=actual_margin, leverage=leverage, target_margin=target_margin, target_notional=target_notional, notional=actual_notional, raw_size=raw_size, final_size=final_size, price=price, size_decimals=size_decimals, min_size=min_size, sizing_mode=sizing_mode)
+''')
+
+    # -------------------------------------------------------------------------
+    # 6. PROTOCOL BROKER EXECUTION ENGINE (execution.py)
+    # -------------------------------------------------------------------------
+    print("[*] Writing execution.py...")
+    with open("execution.py", "w", encoding="utf-8") as f:
+        f.write('''import time, re, requests
+from eth_account import Account
+try:
+    from hyperliquid.info import Info
+    from hyperliquid.exchange import Exchange
+    from hyperliquid.utils import constants
+except Exception: Info = None; Exchange = None; constants = None
+
+class HyperliquidExecutor:
+    def __init__(self, account_address: str, secret_key: str, base_url: str | None = None):
+        self.account_address = (account_address or "").strip()
+        self.secret_key = (secret_key or "").strip()
+        m = re.search(r"0x[a-fA-F0-9]{40}", self.account_address)
+        if m: self.account_address = m.group(0)
+        if not self.secret_key.startswith("0x"): self.secret_key = "0x" + self.secret_key
+        self.base_url = base_url or constants.MAINNET_API_URL
+        self.info_url = self.base_url.rstrip("/") + "/info"
+        self.account = Account.from_key(self.secret_key)
+        self.info = Info(self.base_url, skip_ws=True)
+        self.exchange = Exchange(self.account, self.base_url, account_address=self.account_address)
+
+    def get_open_positions(self):
+        positions = {}
+        try:
+            r = requests.post(self.info_url, json={"type": "clearinghouseState", "user": self.account_address}, timeout=10)
+            for item in r.json().get("assetPositions", []):
+                p = item.get("position", {}); coin = p.get("coin"); szi = float(p.get("szi", 0))
+                if coin and abs(szi) > 0:
+                    positions[coin] = {"coin": coin, "size": szi, "side": "LONG" if szi > 0 else "SHORT", "entry_px": float(p.get("entryPx", 0)), "pnl": float(p.get("unrealizedPnl", 0))}
+        except Exception as e: print(f"EXEC | POS_ERROR | {e}", flush=True)
+        return positions
+
+    def get_perps_equity(self):
+        try:
+            r = requests.post(self.info_url, json={"type": "clearinghouseState", "user": self.account_address}, timeout=10)
+            return float(r.json().get("marginSummary", {}).get("accountValue", 0.0))
+        except: return 0.0
+
+    def mid_price(self, coin: str):
+        try: return float(self.info.all_mids().get(coin, 0.0))
+        except: return 0.0
+
+    def candle_snapshot(self, coin: str):
+        now = int(time.time() * 1000); start = now - (300000 * 95)
+        try: return self.info.candles_snapshot(coin, "5m", start, now)[-85:]
+        except: return []
+
+    def market_open(self, coin: str, side: str, size: float, leverage: float):
+        try:
+            self.exchange.update_leverage(int(leverage), coin)
+            return self.exchange.market_open(coin, side == "LONG", float(size))
+        except Exception as e: return {"status": "error", "msg": str(e)}
+
+    def market_close(self, coin: str):
+        try: return self.exchange.market_close(coin)
+        except Exception as e: return {"status": "error", "msg": str(e)}
+''')
+
+    # -------------------------------------------------------------------------
+    # 7. TAIL RISK RAILS TRAILING POSITION MANAGER (position_manager.py)
+    # -------------------------------------------------------------------------
+    print("[*] Writing position_manager.py...")
+    with open("position_manager.py", "w", encoding="utf-8") as f:
+        f.write('''class PositionManager:
+    def __init__(self, config):
+        trading = config.get("trading", {})
+        self.stop_loss_pct = float(trading.get("stop_loss_pct", 0.015))
+        self.take_profit_pct = float(trading.get("take_profit_pct", 0.04))
+        self.trailing_stop_pct = float(trading.get("trailing_stop_pct", 0.018))
+        self.breakeven_trigger_pct = float(trading.get("breakeven_trigger_pct", 0.02))
+        self.high_water = {}
+
+    def pnl_pct(self, side, entry, price):
+        entry, price = float(entry or 0), float(price or 0)
+        if entry <= 0 or price <= 0: return 0.0
+        return (price - entry) / entry if str(side).upper() == "LONG" else (entry - price) / entry
+
+    def monitor_position(self, coin, side, entry, current_price):
+        pnl = self.pnl_pct(side, entry, current_price)
+        if coin not in self.high_water: self.high_water[coin] = pnl
+        else: self.high_water[coin] = max(self.high_water[coin], pnl)
+        high = self.high_water[coin]
+        
+        decision = {"action": "hold", "reason": "Parameters normal"}
+        if pnl <= -abs(self.stop_loss_pct):
+            return {"action": "close_full", "reason": f"STOP LOSS HIT {pnl*100:.2f}%"}
+        if pnl >= self.take_profit_pct:
+            return {"action": "close_full", "reason": f"TAKE PROFIT ANCHOR HIT +{pnl*100:.2f}%"}
+        if high >= self.breakeven_trigger_pct and (high - pnl) >= self.trailing_stop_pct:
+            return {"action": "close_full", "reason": f"TRAILING STOP HIT (Peak: {high*100:.2f}%, Current: {pnl*100:.2f}%)"}
+            
+        return decision
+''')
+
+    # -------------------------------------------------------------------------
+    # 8. CORE EXECUTION ENGINE SCANNER DAEMON (main.py)
+    # -------------------------------------------------------------------------
+    print("[*] Writing main.py...")
+    with open("main.py", "w", encoding="utf-8") as f:
+        f.write('''import os, sys, time, yaml
+from datetime import datetime, timezone
+from risk_manager import calculate_order_size
+from indicators import build_features
+from strategy import signal_from_features
+from execution import HyperliquidExecutor
+from position_manager import PositionManager
+
+SIZE_DECIMALS = {"BTC": 5, "ETH": 4, "SOL": 2, "HYPE": 2}
+MIN_SIZE = {"BTC": 0.00001, "ETH": 0.0001, "SOL": 0.01, "HYPE": 0.01}
+
+class CompactBot:
+    def __init__(self, config):
+        self.config = config
+        self.mode = config.get("mode", "live")
+        api = config.get("api", {})
+        self.executor = HyperliquidExecutor(api.get("hl_account_address"), api.get("hl_secret_key"))
+        self.pm = PositionManager(config)
+        self.last_trade = {}
+
+    def run_cycle(self):
+        # Refresh configuration inside processing loop to catch changes from the UI
+        try:
+            with open("config.yaml", "r") as f:
+                self.config = yaml.safe_load(f)
+            self.pm = PositionManager(self.config)
+        except Exception: pass
+
+        positions = self.executor.get_open_positions()
+        equity = self.executor.get_perps_equity()
+        if equity <= 0: equity = 200.0
+        
+        for coin, pos in list(positions.items()):
+            mid = self.executor.mid_price(coin)
+            if mid <= 0: continue
+            risk = self.pm.monitor_position(coin, pos["side"], pos["entry_px"], mid)
+            if risk["action"] == "close_full":
+                print(f"RISK | CRITICAL TRIGGER | Closing {coin} -> {risk['reason']}", flush=True)
+                self.executor.market_close(coin)
+                self.pm.high_water.pop(coin, None)
+                
+        coins = self.config.get("trading", {}).get("coins", [])
+        for coin in coins:
+            if coin in positions: continue
+            if time.time() - self.last_trade.get(coin, 0) < self.config["trading"]["cooldown_seconds"]: continue
+            
+            candles = self.executor.candle_snapshot(coin)
+            if len(candles) < 30: continue
+            features = build_features(candles)
+            signal = signal_from_features(coin, features)
+            
+            if signal["side"] in ("LONG", "SHORT") and signal["confidence"] >= self.config["trading"]["confidence_threshold"]:
+                mid = features["price"]
+                lev = float(self.config["trading"]["leverage"])
+                frac = float(self.config["trading"]["account_fraction_per_trade"])
+                
+                size = calculate_order_size(coin, equity, mid, lev, frac, SIZE_DECIMALS.get(coin, 4), MIN_SIZE.get(coin, 0.01), sizing_mode=self.config["trading"]["position_sizing_mode"])
+                if not size: continue
+                
+                print(f"ORDER | DISPATCHING | {coin} {signal['side']} | Size: {size.final_size} | Value: ${size.notional:.2f}", flush=True)
+                res = self.executor.market_open(coin, signal["side"], size.final_size, lev)
+                print(f"ORDER | API_RESPONSE | {coin} | {res}", flush=True)
+                self.last_trade[coin] = time.time()
+
+if __name__ == "__main__":
+    with open("config.yaml", "r") as f: config = yaml.safe_load(f)
+    bot = CompactBot(config)
+    poll = config["trading"]["poll_seconds"]
+    print(f"START | Alpha Core Processing Loop Online. Interval: {poll}s", flush=True)
+    while True:
+        try: bot.run_cycle()
+        except Exception as e: print(f"CRITICAL ERROR | SYSTEM OVERLOAD | {e}", flush=True)
+        time.sleep(poll)
+''')
+
+    # -------------------------------------------------------------------------
+    # 9. CRIMSON GOTHIC MULTI-THREADED GUI INTERFACE (gothic_gui.py)
+    # -------------------------------------------------------------------------
+    print("[*] Writing gothic_gui.py...")
+    with open("gothic_gui.py", "w", encoding="utf-8") as f:
+        f.write('''import os, sys, subprocess, threading, yaml, tkinter as tk
+from tkinter import messagebox
+from tkinter.scrolledtext import ScrolledText
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+BG, PANEL, PANEL_2, CRIMSON, CRIMSON_BRIGHT, TEXT, MUTED, ENTRY_BG, BORDER = "#070707", "#111111", "#171017", "#8b0000", "#d21f3c", "#e8e0e0", "#a99a9a", "#1b141d", "#3a0d18"
+
+class GothicCompactGUI:
+    def __init__(self, root):
+        os.chdir(APP_DIR)
+        self.root = root
+        self.root.title("Hyperliquid AI Quant Trader - Configurable Crimson Workspace")
+        self.root.geometry("1400x820")
+        self.root.configure(bg=BG)
+        self.process = None
+        self.inputs = {}
+        
+        # Load local configuration structure
+        self.load_current_config()
+        
+        header = tk.Label(root, text="HYPERLIQUID VARIABLE CONFIGURATION MATRIX & CONTROL PORTS", font=("Consolas", 14, "bold"), bg=BG, fg=CRIMSON_BRIGHT)
+        header.pack(pady=10)
+        
+        main_frame = tk.Frame(root, bg=BG)
+        main_frame.pack(fill="both", expand=True, padx=15, pady=5)
+        
+        # LEFT CONTROL COLUMN: CONFIGURATION MANAGER
+        left_column = tk.Frame(main_frame, bg=BG, width=420)
+        left_column.pack(side="left", fill="both", padx=5, pady=5)
+        left_column.pack_propagate(False)
+        
+        # Section A: Exchange Authentication Node
+        api_frame = tk.LabelFrame(left_column, text=" API Authentication Node ", bg=PANEL, fg=CRIMSON_BRIGHT, font=("Consolas", 9, "bold"), bd=1, relief="solid")
+        api_frame.pack(fill="x", padx=5, pady=5)
+        self.build_entry(api_frame, "Wallet Address:", "api.hl_account_address", self.config["api"]["hl_account_address"])
+        self.build_entry(api_frame, "Secret Key:", "api.hl_secret_key", self.config["api"]["hl_secret_key"], show="*")
+        
+        # Section B: Position Sizing and Execution Caps
+        risk_frame = tk.LabelFrame(left_column, text=" Sizing Mechanics & Leverage Matrix ", bg=PANEL, fg=CRIMSON_BRIGHT, font=("Consolas", 9, "bold"), bd=1, relief="solid")
+        risk_frame.pack(fill="x", padx=5, pady=5)
+        self.build_entry(risk_frame, "Target Leverage (x):", "trading.leverage", self.config["trading"]["leverage"])
+        self.build_entry(risk_frame, "Account Fraction / Trade:", "trading.account_fraction_per_trade", self.config["trading"]["account_fraction_per_trade"])
+        self.build_entry(risk_frame, "Min Notional Cap ($):", "trading.min_trade_notional_usd", self.config["trading"]["min_trade_notional_usd"])
+        self.build_entry(risk_frame, "Max Notional Cap ($):", "trading.max_trade_notional_usd", self.config["trading"]["max_trade_notional_usd"])
+        self.build_entry(risk_frame, "Sizing Mode (fixed_margin):", "trading.position_sizing_mode", self.config["trading"]["position_sizing_mode"])
+        
+        # Section C: Strategy Logic & Target Assets
+        strat_frame = tk.LabelFrame(left_column, text=" Token Scope & Boundary Thresholds ", bg=PANEL, fg=CRIMSON_BRIGHT, font=("Consolas", 9, "bold"), bd=1, relief="solid")
+        strat_frame.pack(fill="x", padx=5, pady=5)
+        self.build_entry(strat_frame, "Traded Assets (CSV list):", "trading.coins", ", ".join(self.config["trading"]["coins"]))
+        self.build_entry(risk_frame, "Confidence Guardrail (0-1):", "trading.confidence_threshold", self.config["trading"]["confidence_threshold"])
+        self.build_entry(strat_frame, "Execution Frequency Poll (s):", "trading.poll_seconds", self.config["trading"]["poll_seconds"])
+        self.build_entry(strat_frame, "Cooldown Period (s):", "trading.cooldown_seconds", self.config["trading"]["cooldown_seconds"])
+
+        # Section D: Tail Risk Bounds (Trailing Safety Stops)
+        safety_frame = tk.LabelFrame(left_column, text=" Risk Mitigation & Precision Targets ", bg=PANEL, fg=CRIMSON_BRIGHT, font=("Consolas", 9, "bold"), bd=1, relief="solid")
+        safety_frame.pack(fill="x", padx=5, pady=5)
+        self.build_entry(safety_frame, "Hard Stop Loss (Decimal):", "trading.stop_loss_pct", self.config["trading"]["stop_loss_pct"])
+        self.build_entry(safety_frame, "Take Profit Anchor (Decimal):", "trading.take_profit_pct", self.config["trading"]["take_profit_pct"])
+        self.build_entry(safety_frame, "Trailing Trailing Floor (Decimal):", "trading.trailing_stop_pct", self.config["trading"]["trailing_stop_pct"])
+        self.build_entry(safety_frame, "Breakeven Trigger Threshold:", "trading.breakeven_trigger_pct", self.config["trading"]["breakeven_trigger_pct"])
+
+        # Commit Metrics Modification Push Button
+        tk.Button(left_column, text="SAVE SETTINGS & UPDATE CONFIG", bg=CRIMSON, fg=TEXT, activebackground=CRIMSON_BRIGHT, activeforeground=TEXT, font=("Consolas", 10, "bold"), command=self.save_config_updates).pack(fill="x", padx=10, pady=10)
+
+        # RIGHT COLUMN: OPERATIONS TERMINAL LIVE FEED
+        right_column = tk.Frame(main_frame, bg=BG)
+        right_column.pack(side="right", fill="both", expand=True, padx=5, pady=5)
+        
+        live_feed = tk.LabelFrame(right_column, text=" Live Operations Stream ", bg=PANEL, fg=TEXT, font=("Consolas", 10), bd=1, relief="solid")
+        live_feed.pack(fill="both", expand=True, padx=5, pady=5)
+        self.console = ScrolledText(live_feed, bg=BG, fg="#4ade80", font=("Consolas", 10), bd=0, insertbackground=TEXT)
+        self.console.pack(fill="both", expand=True, padx=5, pady=5)
+        
+        ctrl = tk.LabelFrame(right_column, text=" Engine System Triggers ", bg=PANEL_2, fg=TEXT, font=("Consolas", 10), bd=1, relief="solid")
+        ctrl.pack(fill="x", padx=5, pady=5)
+        
+        tk.Button(ctrl, text="LAUNCH BLACK BOX ENGINE", bg=CRIMSON, fg=TEXT, activebackground=CRIMSON_BRIGHT, activeforeground=TEXT, font=("Consolas", 11, "bold"), command=self.start_bot).pack(side="left", fill="x", expand=True, padx=10, pady=8)
+        tk.Button(ctrl, text="KILL TRADING PIPELINE", bg="#333333", fg=TEXT, font=("Consolas", 11, "bold"), command=self.stop_bot).pack(side="right", fill="x", expand=True, padx=10, pady=8)
+
+    def build_entry(self, parent, label_text, key, default_val, show=None):
+        frame = tk.Frame(parent, bg=PANEL)
+        frame.pack(fill="x", padx=6, pady=3)
+        lbl = tk.Label(frame, text=label_text, width=28, anchor="w", bg=PANEL, fg=TEXT, font=("Consolas", 9))
+        lbl.pack(side="left")
+        ent = tk.Entry(frame, bg=ENTRY_BG, fg=TEXT, bd=1, relief="solid", insertbackground=TEXT, font=("Consolas", 9), show=show)
+        ent.insert(0, str(default_val))
+        ent.pack(side="right", fill="x", expand=True)
+        self.inputs[key] = ent
+
+    def load_current_config(self):
+        with open("config.yaml", "r") as f:
+            self.config = yaml.safe_load(f)
+
+    def save_config_updates(self):
+        try:
+            self.config["api"]["hl_account_address"] = self.inputs["api.hl_account_address"].get().strip()
+            self.config["api"]["hl_secret_key"] = self.inputs["api.hl_secret_key"].get().strip()
+            
+            self.config["trading"]["leverage"] = float(self.inputs["trading.leverage"].get())
+            self.config["trading"]["account_fraction_per_trade"] = float(self.inputs["trading.account_fraction_per_trade"].get())
+            self.config["trading"]["min_trade_notional_usd"] = float(self.inputs["trading.min_trade_notional_usd"].get())
+            self.config["trading"]["max_trade_notional_usd"] = float(self.inputs["trading.max_trade_notional_usd"].get())
+            self.config["trading"]["position_sizing_mode"] = self.inputs["trading.position_sizing_mode"].get().strip()
+            
+            coin_raw = self.inputs["trading.coins"].get()
+            self.config["trading"]["coins"] = [c.strip().upper() for c in coin_raw.split(",") if c.strip()]
+            self.config["trading"]["confidence_threshold"] = float(self.inputs["trading.confidence_threshold"].get())
+            self.config["trading"]["poll_seconds"] = int(self.inputs["trading.poll_seconds"].get())
+            self.config["trading"]["cooldown_seconds"] = int(self.inputs["trading.cooldown_seconds"].get())
+            
+            self.config["trading"]["stop_loss_pct"] = float(self.inputs["trading.stop_loss_pct"].get())
+            self.config["trading"]["take_profit_pct"] = float(self.inputs["trading.take_profit_pct"].get())
+            self.config["trading"]["trailing_stop_pct"] = float(self.inputs["trading.trailing_stop_pct"].get())
+            self.config["trading"]["breakeven_trigger_pct"] = float(self.inputs["trading.breakeven_trigger_pct"].get())
+            
+            with open("config.yaml", "w") as f:
+                yaml.safe_dump(self.config, f, default_flow_style=False)
+            messagebox.showinfo("Matrix Saved", "Configuration updated successfully. Engine cycle parameters modified.")
+            self.console.insert("end", f"[*] Core Matrix Sync Complete. Config Saved to Local Workspace.\\n")
+        except Exception as e:
+            messagebox.showerror("Validation Defect", f"Formatting Failure: {e}")
+
+    def start_bot(self):
+        if self.process and self.process.poll() is None: return
+        self.console.insert("end", "[^] Initializing multi-threaded trade ingestion loop...\\n")
+        python_exe = os.path.join(APP_DIR, ".venv", "Scripts", "python.exe")
+        self.process = subprocess.Popen([python_exe, "main.py"], cwd=APP_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        threading.Thread(target=self.read_output, daemon=True).start()
+
+    def stop_bot(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            self.console.insert("end", "[X] Core Engine Execution Interrupted Safety Stop Deployed.\\n")
+
+    def read_output(self):
+        for line in self.process.stdout:
+            self.console.insert("end", line)
+            self.console.see("end")
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = GothicCompactGUI(root)
+    root.mainloop()
+''')
+
+    # -------------------------------------------------------------------------
+    # 10. RE-ENGINEERED SANDBOX COMPILATION PIPELINE (VENV)
+    # -------------------------------------------------------------------------
+    print("[*] Creating sandboxed execution shell environment (.venv)...")
+    subprocess.run([sys.executable, "-m", "venv", ".venv"], check=True)
+    
+    venv_python = os.path.join(APP_DIR, ".venv", "Scripts", "python.exe")
+    
+    print("[*] Restructuring sandbox asset manager (Python Wrapper Pipeline)...")
+    subprocess.run([venv_python, "-m", "pip", "install", "--upgrade", "pip", "--quiet"], check=True)
+    
+    print("[*] Integrating exchange network communication dependencies...")
+    subprocess.run([venv_python, "-m", "pip", "install", "hyperliquid-python-sdk", "pyyaml", "eth-account", "requests", "--quiet"], check=True)
+    
+    # 11. Desktop launch batch macro shortcut
+    print("[*] Generating primary desk interface link [run_pro_bot.bat]...")
+    with open("run_pro_bot.bat", "w") as macro:
+        macro.write(f'@echo off\ncd /d "{APP_DIR}"\ncall .venv\\Scripts\\activate\npython gothic_gui.py\npause\n')
+        
+    print("\n" + "=" * 75)
+    print("[^] ALL PROFESSIONAL LOGIC AND SYSTEM ADD-ONS COMPILED FLAWLESSLY!")
+    print("=" * 75)
+    print(f"Production Folder Workspace Location:   {APP_DIR}")
+    print(f"Execution Desktop Dashboard Shortcut:   {os.path.join(APP_DIR, 'run_pro_bot.bat')}")
+    print("=" * 75)
+
+if __name__ == "__main__":
+    deploy()
